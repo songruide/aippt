@@ -2,13 +2,14 @@ import logging
 from io import BytesIO
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
 
 from app.api.v1.deck._shared import SessionDep
 from app.api.v1.projects import OwnedProject
 from app.domain.export_check import ExportCheckReport
 from app.domain.theme import resolve_project_theme
+from app.render.html import render_deck_to_html
 from app.render.pptx import PPTX_MEDIA_TYPE, render_deck_to_pptx
 from app.render.verify import verify_pptx
 from app.schemas.deck import DeckPublic
@@ -86,5 +87,29 @@ async def export_deck(project: OwnedProject, session: SessionDep) -> StreamingRe
     return StreamingResponse(
         BytesIO(payload),
         media_type=PPTX_MEDIA_TYPE,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+    )
+
+
+@router.get("/export/html")
+async def export_deck_html(project: OwnedProject, session: SessionDep) -> Response:
+    """导出可滚动的 HTML：内容放不下时在块内滚动，而不是被画布裁掉。
+
+    PPTX 是固定画布、没有滚动条，这里提供另一种「完整查看」的交付格式，
+    几何与主题和 PPTX 同源，只是把每个块容器设成 overflow:auto。
+    """
+    slides = await load_slides(session, project.id)
+    if not slides or any(slide.status != "ready" for slide in slides):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="页面尚未全部生成完成，无法导出",
+        )
+
+    deck = project_to_content_deck(project, slides)
+    document = render_deck_to_html(deck, resolve_project_theme(project))
+    filename = quote(f"{project.title}.html")
+    return Response(
+        content=document.encode("utf-8"),
+        media_type="text/html; charset=utf-8",
         headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
     )

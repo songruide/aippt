@@ -541,3 +541,41 @@ async def test_deck_is_isolated_between_users(client: AsyncClient, queue: FakeQu
 
     response = await client.get(f"/api/v1/projects/{project['id']}/deck", headers=other)
     assert response.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_html_export_is_scrollable_single_page_per_slide(
+    client: AsyncClient, queue: FakeQueue
+) -> None:
+    """HTML 导出每页仍是一块 16:9 画布，块内容用滚动而不是被裁掉。"""
+    headers = await _sign_up(client)
+    project = await _confirmed_project(client, headers, layout_mode="flex")
+    await client.post(f"/api/v1/projects/{project['id']}/deck/generate", json={}, headers=headers)
+    slide_ids = queue.calls[0][0][2]
+    await generate_deck({"slide_generator": FakeSlideGenerator()}, project["id"], slide_ids)
+
+    response = await client.get(
+        f"/api/v1/projects/{project['id']}/deck/export/html", headers=headers
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert "attachment" in response.headers["content-disposition"]
+    body = response.text
+    assert body.count('<section class="slide"') == 5
+    # 关键：块容器可滚动，而不是 overflow:hidden
+    assert "overflow:auto" in body
+    assert "本页核心结论与行动建议" in body
+
+
+@pytest.mark.asyncio
+async def test_html_export_requires_ready_slides(client: AsyncClient, queue: FakeQueue) -> None:
+    headers = await _sign_up(client)
+    project = await _confirmed_project(client, headers)
+    await client.post(f"/api/v1/projects/{project['id']}/deck/generate", json={}, headers=headers)
+
+    response = await client.get(
+        f"/api/v1/projects/{project['id']}/deck/export/html", headers=headers
+    )
+
+    assert response.status_code == 409

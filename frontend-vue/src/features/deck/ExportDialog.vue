@@ -1,10 +1,18 @@
 <script setup lang="ts">
-import { AlertTriangle, CheckCircle2, Download, Loader2, RotateCcw, XCircle } from 'lucide-vue-next'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  FileCode2,
+  Loader2,
+  RotateCcw,
+  XCircle,
+} from 'lucide-vue-next'
 import { computed, ref } from 'vue'
 import type { Component } from 'vue'
 import Button from '@/components/ui/Button.vue'
 import Dialog from '@/components/ui/Dialog.vue'
-import { useDeckQuality, useExportDeck } from '@/features/deck/api'
+import { useDeckQuality, useExportDeck, useExportDeckHtml } from '@/features/deck/api'
 import { classifyExportError, type ExportFailure } from '@/features/deck/exportErrors'
 import type { Deck, ExportCheckReport, StructureIssue } from '@/features/deck/types'
 import { errorMessage } from '@/lib/errors'
@@ -80,6 +88,7 @@ const emit = defineEmits<{ close: []; locate: [slideId: string] }>()
 const settled = computed(() => props.deck.status === 'ready' || props.deck.status === 'partial')
 const quality = useDeckQuality(props.projectId, settled)
 const exporter = useExportDeck(props.projectId, `${props.deck.title}.pptx`)
+const htmlExporter = useExportDeckHtml(props.projectId, `${props.deck.title}.html`)
 const done = ref(false)
 
 const report = computed(() => quality.data.value)
@@ -145,6 +154,10 @@ const runExport = () => {
   done.value = false
   exporter.mutate(undefined, { onSuccess: () => (done.value = true) })
 }
+
+const runHtmlExport = () => {
+  htmlExporter.mutate()
+}
 </script>
 
 <template>
@@ -162,6 +175,16 @@ const runExport = () => {
         已开始下载
       </span>
       <Button variant="ghost" @click="emit('close')">关闭</Button>
+      <Button
+        variant="ghost"
+        :disabled="htmlExporter.isPending.value || incomplete"
+        title="一页仍是 16:9，装不下的内容在块内滚动查看；适合完整阅读，不是 PPT 文件"
+        @click="runHtmlExport"
+      >
+        <Loader2 v-if="htmlExporter.isPending.value" class="size-4 animate-spin" />
+        <FileCode2 v-else class="size-4" />
+        {{ htmlExporter.isPending.value ? '正在导出…' : '导出 HTML（可滚动）' }}
+      </Button>
       <Button :disabled="!allowed || exporter.isPending.value" @click="runExport">
         <Loader2 v-if="exporter.isPending.value" class="size-4 animate-spin" />
         <Download v-else class="size-4" />

@@ -401,3 +401,21 @@ export function useExportDeck(projectId: string, fallbackName = 'export.pptx') {
     },
   })
 }
+
+/**
+ * 导出可滚动的 HTML：一页仍是 16:9 画布，装不下的内容在块内滚动查看。
+ * PPTX 没有滚动条，这份格式用于「完整看内容」，不参与质量门禁。
+ */
+export function useExportDeckHtml(projectId: string, fallbackName = 'export.html') {
+  return useMutation({
+    mutationFn: async () => {
+      const response = await requestBinary(`/projects/${projectId}/deck/export/html`)
+      const blob = await response.blob()
+      const filename = filenameFromDisposition(
+        response.headers.get('content-disposition'),
+        fallbackName,
+      )
+      saveBlob(blob, filename)
+    },
+  })
+}
