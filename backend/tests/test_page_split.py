@@ -37,9 +37,16 @@ def _slide(items: list[str] | None = None) -> Slide:
                 id="slide-1-cards",
                 slot_id="slide-1-cards",
                 items=[
-                    CardItem(title="变量：类型先行", desc="先声明类型再赋值，默认值只对成员变量生效。"),
-                    CardItem(title="流程控制：边界优先", desc="写循环时先定终止条件，再检查空集合等边界。"),
-                    CardItem(title="方法与数组：拆分", desc="用方法拆分逻辑；数组用 length 控制下标。"),
+                    CardItem(
+                        title="变量：类型先行", desc="先声明类型再赋值，默认值只对成员变量生效。"
+                    ),
+                    CardItem(
+                        title="流程控制：边界优先",
+                        desc="写循环时先定终止条件，再检查空集合等边界。",
+                    ),
+                    CardItem(
+                        title="方法与数组：拆分", desc="用方法拆分逻辑；数组用 length 控制下标。"
+                    ),
                 ],
             ),
         ],
