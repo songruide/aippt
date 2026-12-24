@@ -31,6 +31,7 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition", "X-PPTX-Render-Check"],
     )
     app.include_router(api_router)
     return app

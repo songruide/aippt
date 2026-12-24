@@ -6,6 +6,7 @@ export type ExportFailure =
   | { kind: 'check'; message: string; report: ExportCheckReport }
   | { kind: 'incomplete'; message: string }
   | { kind: 'verify'; message: string; issues: ExportVerifyIssue[] }
+  | { kind: 'render'; message: string; issues: ExportVerifyIssue[] }
   | { kind: 'server'; message: string }
   | { kind: 'unknown'; message: string }
 
@@ -75,7 +76,7 @@ export function classifyExportError(error: unknown): ExportFailure {
 
   if (error.status === 422 && record?.issues) {
     return {
-      kind: 'verify',
+      kind: record.code === 'render_clipping' ? 'render' : 'verify',
       message:
         typeof record.message === 'string'
           ? record.message

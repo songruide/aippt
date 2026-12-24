@@ -40,9 +40,8 @@ class Settings(BaseSettings):
     slide_repair_attempts: int = 2
     # 单页最多拆成几页：防止一页被拆成十页，也防止拆页逻辑互相触发成环
     max_split_pages: int = 3
-    # 是否用 LibreOffice 把导出结果渲染成图片做视觉复核。需要本机装 soffice，
-    # 没装时自动跳过，不影响正常导出。
-    render_check_enabled: bool = False
+    # 用 LibreOffice 渲染导出结果以检查文字裁切；不可用时返回未验证状态。
+    render_check_enabled: bool = True
     jwt_secret: str = "dev-only-insecure-secret-change-me"
     jwt_algorithm: str = "HS256"
     # 本项目不做 refresh token，access token 默认 7 天

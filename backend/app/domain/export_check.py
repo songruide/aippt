@@ -18,6 +18,7 @@ from app.domain.quality import check_deck_content_quality
 from app.domain.slide_geometry import placed_by_block_id, resolve_slide_geometry
 from app.domain.theme import Theme, get_theme
 from app.domain.validation import StructureIssue, has_blocking_issue, validate_deck
+from app.render.verify import VerifyIssue
 
 # 槽位内图片短边低于此像素视为分辨率偏低（96dpi × 约 1.5 英寸）
 _LOW_RES_MIN_PX = 144
@@ -324,28 +325,18 @@ def check_page_layout_quality(
     return issues
 
 
-def check_rendered_pptx(data: bytes) -> list[StructureIssue]:
-    """渲染级复核：把 PPTX 画成 PDF，看文字有没有落到页面外。
-
-    没装 LibreOffice 时返回空列表（表示「没查」，而不是「查过没问题」），
-    调用方应结合 render_check_available() 判断这一层是否生效。
-    """
+def check_rendered_pptx(data: bytes) -> list[VerifyIssue] | None:
+    """返回阻断导出的裁字问题；None 表示未完成复核。"""
     from app.render.raster import run_render_check
 
     results = run_render_check(data)
-    if not results:
-        return []
-    issues: list[StructureIssue] = []
-    for item in results:
-        issues.append(
-            StructureIssue(
-                severity="error" if item.reason == "text_outside_page" else "warning",
-                slide_id="",
-                slot_id=None,
-                message=item.detail,
-            )
-        )
-    return issues
+    if results is None:
+        return None
+    return [
+        VerifyIssue(check=item.reason, slide_index=item.page_index, message=item.detail)
+        for item in results
+        if item.reason in {"text_outside_page", "text_missing_tail"}
+    ]
 
 
 def run_export_check(

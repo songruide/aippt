@@ -14,8 +14,13 @@ import logging
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
+from threading import Lock
+
+from pptx import Presentation
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +32,9 @@ _PAGE_EDGE_TOLERANCE_PT = 1.5
 
 # 文字底边低于这个高度就贴着纸边了：即使没出界，投影时也容易被切
 _NEAR_BOTTOM_PT = 10.0
+_PDFIUM_LOCK = Lock()
+_MIN_MATCHED_PREFIX = 8
+_MIN_MISSING_TAIL = 2
 
 # 常见安装位置：Windows 不一定会把 soffice 加进 PATH
 _WINDOWS_CANDIDATES = (
@@ -77,6 +85,7 @@ def convert_to_pdf(data: bytes, *, timeout: int = CONVERT_TIMEOUT_SECONDS) -> by
             subprocess.run(
                 [
                     soffice,
+                    f"-env:UserInstallation={(Path(workdir) / 'profile').as_uri()}",
                     "--headless",
                     "--norestore",
                     "--convert-to",
@@ -100,7 +109,9 @@ def convert_to_pdf(data: bytes, *, timeout: int = CONVERT_TIMEOUT_SECONDS) -> by
         return pdf_path.read_bytes()
 
 
-def inspect_text_bounds(pdf: bytes) -> list[RenderedTextIssue]:
+def inspect_text_bounds(
+    pdf: bytes, expected: list[list[str]] | None = None
+) -> list[RenderedTextIssue]:
     """逐字符检查是否落到页面外，按「页 + 问题类型」聚合后返回。
 
     只看文字，不看装饰：氛围层的光晕本来就要出血到画布边缘，
@@ -109,20 +120,38 @@ def inspect_text_bounds(pdf: bytes) -> list[RenderedTextIssue]:
     聚合是必要的：一段被裁掉的文字会产生几十个字符级命中，
     逐条上报只会把质量问题淹没。
     """
-    try:
-        import pypdfium2 as pdfium
-    except ImportError:
-        logger.warning("pypdfium2 不可用，跳过渲染级检测")
-        return []
+    import pypdfium2 as pdfium
 
     raw: list[RenderedTextIssue] = []
+    clipped: list[RenderedTextIssue] = []
     document = pdfium.PdfDocument(pdf)
     try:
+        if expected is not None and len(document) != len(expected):
+            raise ValueError("渲染页数与 PPTX 不一致")
         for page_index in range(len(document)):
             page = document[page_index]
             width_pt, height_pt = page.get_size()
             textpage = page.get_textpage()
             try:
+                if expected is not None:
+                    actual = _normalize_text(textpage.get_text_bounded(0, 0, width_pt, height_pt))
+                    for paragraph in expected[page_index]:
+                        tail = _missing_tail(_normalize_text(paragraph), actual)
+                        if tail:
+                            sample = tail[:24]
+                            clipped.append(
+                                RenderedTextIssue(
+                                    page_index + 1,
+                                    sample,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    "text_missing_tail",
+                                    f"渲染后未显示文字「{sample}」，请调整版式或拆成续页",
+                                )
+                            )
+                            break
                 for index in range(textpage.count_chars()):
                     left, bottom, right, top = textpage.get_charbox(index)
                     char = textpage.get_text_range(index, 1)
@@ -149,7 +178,35 @@ def inspect_text_bounds(pdf: bytes) -> list[RenderedTextIssue]:
     finally:
         document.close()
 
-    return _aggregate(raw)
+    clipped_pages = {item.page_index for item in clipped}
+    return clipped + [
+        item
+        for item in _aggregate(raw)
+        if item.reason != "text_outside_page" or item.page_index not in clipped_pages
+    ]
+
+
+def _normalize_text(text: str) -> str:
+    return "".join(char for char in unicodedata.normalize("NFKC", text) if char.isalnum())
+
+
+def _missing_tail(expected: str, actual: str) -> str:
+    """Only flag a missing tail when the rendered prefix identifies the paragraph."""
+    if len(expected) < _MIN_MATCHED_PREFIX + _MIN_MISSING_TAIL or expected in actual:
+        return ""
+    prefix = expected[:_MIN_MATCHED_PREFIX]
+    longest = 0
+    start = actual.find(prefix)
+    while start != -1:
+        end = len(prefix)
+        while end < len(expected) and actual[start + end : start + end + 1] == expected[end]:
+            end += 1
+        longest = max(longest, end)
+        start = actual.find(prefix, start + 1)
+    tail = expected[longest:]
+    if longest and len(tail) >= _MIN_MISSING_TAIL and tail not in actual:
+        return tail
+    return ""
 
 
 def _classify(
@@ -207,8 +264,23 @@ def _aggregate(raw: list[RenderedTextIssue]) -> list[RenderedTextIssue]:
 
 
 def run_render_check(data: bytes) -> list[RenderedTextIssue] | None:
-    """一步到位：转 PDF + 查字符边界。不可用时返回 None（表示「没查」）。"""
+    """转 PDF，检查渲染文字边界与截断段落；不可用时返回 None。"""
     pdf = convert_to_pdf(data)
     if pdf is None:
         return None
-    return inspect_text_bounds(pdf)
+    try:
+        expected = [
+            [
+                paragraph.text
+                for shape in slide.shapes
+                if shape.has_text_frame
+                for paragraph in shape.text_frame.paragraphs
+                if paragraph.text.strip()
+            ]
+            for slide in Presentation(BytesIO(data)).slides
+        ]
+        with _PDFIUM_LOCK:
+            return inspect_text_bounds(pdf, expected)
+    except Exception:
+        logger.exception("无法核对 PPTX 渲染结果")
+        return None

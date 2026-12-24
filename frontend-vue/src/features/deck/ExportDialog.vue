@@ -65,11 +65,11 @@ function verdictText(state: CheckState): { title: string; summary: string } {
       }
     case 'ready':
       return {
-        title: '可以导出',
+        title: '初步检查通过',
         summary:
           state.warningCount > 0
-            ? `可以导出，有 ${state.warningCount} 处建议关注。`
-            : '检查通过，可以导出。',
+            ? `有 ${state.warningCount} 处建议关注。下载前还会复核 PPTX 成品。`
+            : '初步检查通过，下载前还会复核 PPTX 成品。',
       }
   }
 }
@@ -111,6 +111,16 @@ const failure = computed<ExportFailure | null>(() =>
 )
 
 const verdict = computed(() => {
+  if (failure.value?.kind === 'render') {
+    return {
+      icon: XCircle,
+      tone: 'text-negative',
+      background: 'bg-negative/8',
+      retryable: false,
+      title: '成品复核未通过',
+      summary: '修复文字裁切后，再重新导出。',
+    }
+  }
   const current = state.value
   const ok = current.kind === 'ready'
   const icon: Component = ok
@@ -150,6 +160,10 @@ const locate = (slideId: string) => {
   emit('close')
 }
 
+function slideIdAt(index: number | null): string | undefined {
+  return index == null ? undefined : props.deck.slides[index - 1]?.id
+}
+
 const runExport = () => {
   done.value = false
   exporter.mutate(undefined, { onSuccess: () => (done.value = true) })
@@ -172,7 +186,7 @@ const runHtmlExport = () => {
         class="mr-auto flex items-center gap-1.5 text-[13px] text-positive"
       >
         <CheckCircle2 class="size-4" />
-        已开始下载
+        已开始下载{{ exporter.data.value ? '' : ' · 放映效果未验证' }}
       </span>
       <Button variant="ghost" @click="emit('close')">关闭</Button>
       <Button
@@ -254,8 +268,11 @@ const runHtmlExport = () => {
                 : '先把未完成的页面补齐。'
           }}
         </p>
+        <p v-if="failure.kind === 'render'" class="mt-1 text-xs text-ink-soft">
+          点击问题定位页面，调整版式、精简文字或拆成续页，再重新导出。
+        </p>
         <ul
-          v-if="failure.kind === 'verify' && failure.issues.length > 0"
+          v-if="(failure.kind === 'verify' || failure.kind === 'render') && failure.issues.length > 0"
           class="mt-2 flex flex-col gap-1"
         >
           <li
@@ -263,7 +280,15 @@ const runHtmlExport = () => {
             :key="`${issue.check}-${index}`"
             class="text-xs text-negative"
           >
-            {{ issue.slide_index != null ? `第 ${issue.slide_index} 页 · ` : '' }}{{ issue.message }}
+            <button
+              v-if="slideIdAt(issue.slide_index)"
+              type="button"
+              class="text-left underline underline-offset-2"
+              @click="locate(slideIdAt(issue.slide_index)!)"
+            >
+              {{ issue.check === 'text_outside_page' ? '' : `第 ${issue.slide_index} 页 · ` }}{{ issue.message }}
+            </button>
+            <span v-else>{{ issue.message }}</span>
           </li>
         </ul>
       </div>

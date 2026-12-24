@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Response, status
 from fastapi.responses import StreamingResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.api.v1.deck._shared import SessionDep
 from app.api.v1.projects import OwnedProject
@@ -84,24 +85,29 @@ async def export_deck(project: OwnedProject, session: SessionDep) -> StreamingRe
             },
         )
 
-    # 渲染级复核：把成品真的画一遍，确认没有文字被画到页面外。
-    # 依赖本机 LibreOffice，未开启或未安装时这一层自动跳过。
-    if get_settings().render_check_enabled:
-        rendered = [issue for issue in check_rendered_pptx(payload) if issue.severity == "error"]
-        if rendered:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={
-                    "message": "渲染复核发现文字被裁切，未返回文件",
-                    "issues": [issue.model_dump(mode="json") for issue in rendered],
-                },
-            )
+    rendered = (
+        await run_in_threadpool(check_rendered_pptx, payload)
+        if get_settings().render_check_enabled
+        else None
+    )
+    if rendered:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={
+                "code": "render_clipping",
+                "message": "PPTX 放映时有文字未完整显示，未下载文件",
+                "issues": [issue.model_dump(mode="json") for issue in rendered],
+            },
+        )
 
     filename = quote(f"{project.title}.pptx")
     return StreamingResponse(
         BytesIO(payload),
         media_type=PPTX_MEDIA_TYPE,
-        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"},
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{filename}",
+            "X-PPTX-Render-Check": "unverified" if rendered is None else "passed",
+        },
     )
 
 

@@ -34,6 +34,24 @@ def test_text_inside_page_is_not_flagged() -> None:
     assert inspect_text_bounds(pdf) == []
 
 
+def test_missing_paragraph_tail_with_all_visible_text_in_bounds() -> None:
+    pdf = _pdf((100, 300, "A sufficiently distinctive first line"))
+
+    issues = inspect_text_bounds(
+        pdf, [["A sufficiently distinctive first line and a missing ending"]]
+    )
+
+    assert [(issue.page_index, issue.reason) for issue in issues] == [(1, "text_missing_tail")]
+
+
+def test_wrapped_paragraph_is_not_flagged() -> None:
+    pdf = _pdf((100, 300, "A sufficiently distinctive first line"), (100, 285, "and its ending."))
+
+    assert (
+        inspect_text_bounds(pdf, [["A sufficiently distinctive first line and its ending."]]) == []
+    )
+
+
 def test_text_outside_page_is_flagged_once_per_page() -> None:
     """一段被裁掉的文字会产生很多字符命中，必须聚合成一条。"""
     pdf = _pdf((100, 300, "inside page text"), (100, -30, "outside page text"))
@@ -93,4 +111,6 @@ def test_real_pptx_render_has_no_clipped_text() -> None:
     issues = run_render_check(buffer.getvalue())
 
     assert issues is not None
-    assert not [item for item in issues if item.reason == "text_outside_page"]
+    assert not [
+        item for item in issues if item.reason in {"text_outside_page", "text_missing_tail"}
+    ]

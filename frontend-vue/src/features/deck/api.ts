@@ -398,6 +398,7 @@ export function useExportDeck(projectId: string, fallbackName = 'export.pptx') {
         fallbackName,
       )
       saveBlob(blob, filename)
+      return response.headers.get('x-pptx-render-check') === 'passed'
     },
   })
 }
