@@ -85,6 +85,31 @@ AI 输出的文字长度不可预测，直接导出容易溢出、缺页或整�
 error 阻断导出，warning 提醒核对但允许继续。通过检查后用 python-pptx 逐块构造文本框、
 表格、图表和图片，再**回读生成的文件**进行验证。
 
+**5）装不下时的自动处理**
+
+PPTX 是固定画布、没有滚动条，缩字号也有可读下限，所以「装不下」不能只靠缩字解决。
+生成链路在每页落库后固定跑一遍「检测 → 修复 → 分页」：
+
+- 检测：同一套字形度量同时判断画布越界、文字溢出、字号下限与元素重叠，输出
+  `is_valid / overflow_elements / suggestion`；
+- 修复：先重排版面或换预设布局，再按需缩字号（不低于主题字号的 62%，且不小于 9 pt），
+  单页最多两次，修完重新检测；
+- 分页：仍装不下就按语义边界拆页——要点与卡片按条目拆、长段落按句子拆，
+  不按字符硬截断；单页最多拆成 3 页；
+- 兜底：拆不动时页面保持 `ready` 并留下告警，不重做整份 PPT，也不阻塞其它页。
+
+相关配置在 `backend/app/core/config.py`：`auto_split_overflow`（默认开）、
+`slide_repair_attempts`（默认 2）、`max_split_pages`（默认 3）、
+`render_check_enabled`（默认关，开启后导出前用 LibreOffice 把成品画一遍，
+按字符坐标复核有没有文字被裁到页面外，需要本机装 `soffice`）。
+
+手工验证一条链路（不依赖数据库与模型）：
+
+```bash
+cd backend
+uv run python scripts/check_overflow_pipeline.py --out ../outputs/overflow_demo.pptx
+```
+
 ## 快速开始
 
 ### 前置条件

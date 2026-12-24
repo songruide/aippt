@@ -129,3 +129,128 @@ def test_short_page_is_not_split() -> None:
     )
 
     assert plan is None
+
+
+def test_single_block_page_splits_inside_the_block() -> None:
+    """只有一个内容块的页面也能拆：按条目边界拆开，条目一条不少。"""
+    items = [f"第 {index} 条知识点：说明机制、适用场景与常见误区" for index in range(1, 16)]
+    slide = Slide(
+        id="slide-1",
+        layout_id="bullets",
+        layout_mode="flex",
+        blocks=[
+            TextBlock(id="slide-1-title", slot_id="slide-1-title", text="Redis 核心特性"),
+            BulletsBlock(id="slide-1-body", slot_id="slide-1-body", items=items),
+        ],
+        layout_tree=FlexContainer(
+            type="column",
+            id="root",
+            gap_pt=16.0,
+            children=[
+                FlexLeaf(id="leaf-title", block_id="slide-1-title", grow=0.5, text_style="title"),
+                FlexLeaf(id="leaf-body", block_id="slide-1-body", grow=2.0, text_style="bullet"),
+            ],
+        ),
+    )
+
+    plan = plan_overflow_split(
+        slide,
+        THEME,
+        page_role="content",
+        moved_prefix="slide-2",
+        continuation_title="Redis 核心特性（续）",
+    )
+
+    assert plan is not None
+    recovered = [
+        item
+        for block in [*plan.kept_blocks, *plan.moved_blocks]
+        if block.type == "bullets"
+        for item in block.items
+    ]
+    assert recovered == items
+
+
+def test_unsplittable_block_returns_none() -> None:
+    """单块自身超高且无法在语义边界拆开时不拆，交给告警。"""
+    slide = Slide(
+        id="slide-1",
+        layout_id="bullets",
+        layout_mode="flex",
+        blocks=[
+            TextBlock(id="slide-1-title", slot_id="slide-1-title", text="Redis 核心特性"),
+            # 没有句末标点的超长段落：宁可整块不拆，也不按字符截断
+            TextBlock(id="slide-1-body", slot_id="slide-1-body", text="甲" * 3000),
+        ],
+        layout_tree=FlexContainer(
+            type="column",
+            id="root",
+            gap_pt=16.0,
+            children=[
+                FlexLeaf(id="leaf-title", block_id="slide-1-title", grow=0.5, text_style="title"),
+                FlexLeaf(id="leaf-body", block_id="slide-1-body", grow=2.0, text_style="body"),
+            ],
+        ),
+    )
+
+    assert (
+        plan_overflow_split(
+            slide,
+            THEME,
+            page_role="content",
+            moved_prefix="slide-2",
+            continuation_title="Redis 核心特性（续）",
+        )
+        is None
+    )
+
+
+async def test_split_until_fits_is_bounded_by_max_pages(monkeypatch) -> None:
+    """拆页循环必须有上限：即使每次都拆得动，也不能无限拆下去。"""
+    import uuid
+
+    from app.services import page_split
+
+    calls: list[uuid.UUID] = []
+
+    async def always_split(project_id, slide_id):
+        calls.append(slide_id)
+        return uuid.uuid4()
+
+    monkeypatch.setattr(page_split, "split_overflowing_slide", always_split)
+
+    created = await page_split.split_until_fits(uuid.uuid4(), uuid.uuid4(), max_pages=3)
+
+    assert len(created) == 2
+    assert len(calls) == 2
+
+
+async def test_split_until_fits_stops_when_nothing_to_split(monkeypatch) -> None:
+    import uuid
+
+    from app.services import page_split
+
+    async def cannot_split(project_id, slide_id):
+        return None
+
+    monkeypatch.setattr(page_split, "split_overflowing_slide", cannot_split)
+
+    created = await page_split.split_until_fits(uuid.uuid4(), uuid.uuid4(), max_pages=3)
+
+    assert created == []
+
+
+async def test_split_until_fits_swallows_errors(monkeypatch) -> None:
+    """拆页抛异常只影响这一页，不能让整份生成任务失败。"""
+    import uuid
+
+    from app.services import page_split
+
+    async def boom(project_id, slide_id):
+        raise RuntimeError("数据库抖了一下")
+
+    monkeypatch.setattr(page_split, "split_overflowing_slide", boom)
+
+    created = await page_split.split_until_fits(uuid.uuid4(), uuid.uuid4(), max_pages=3)
+
+    assert created == []

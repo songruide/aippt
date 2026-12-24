@@ -60,7 +60,7 @@ def test_larger_overflow_shrinks_font_after_line_spacing() -> None:
 
 
 def test_font_scale_stops_at_the_floor() -> None:
-    """缩过头就不是排版微调而是内容超载，那该由生成期的溢出告警去管。"""
+    """极端溢出时保持明确的字号下限，避免文本继续裁切。"""
     frame = _frame()
     assert shrink_text_to_fit(frame, needed_pt=1000, available_pt=100) == MIN_FONT_SCALE
     assert _autofit(frame)["fontScale"] == str(round(MIN_FONT_SCALE * 100000))

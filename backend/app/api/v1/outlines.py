@@ -24,8 +24,8 @@ from app.services.outline_inputs import migrate_outline_signature, outline_input
 from app.services.outline_progress import outline_events, publish_outline_event
 
 router = APIRouter(prefix="/projects/{project_id}/outline", tags=["outline"])
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
-QueueDep = Annotated[ArqRedis, Depends(get_queue)]
+type SessionDep = Annotated[AsyncSession, Depends(get_session)]
+type QueueDep = Annotated[ArqRedis, Depends(get_queue)]
 
 
 def _outline_or_404(project: Project) -> ProjectOutline:

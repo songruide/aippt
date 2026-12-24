@@ -7,7 +7,8 @@ from fastapi.responses import StreamingResponse
 
 from app.api.v1.deck._shared import SessionDep
 from app.api.v1.projects import OwnedProject
-from app.domain.export_check import ExportCheckReport
+from app.core.config import get_settings
+from app.domain.export_check import ExportCheckReport, check_rendered_pptx
 from app.domain.theme import resolve_project_theme
 from app.render.html import render_deck_to_html
 from app.render.pptx import PPTX_MEDIA_TYPE, render_deck_to_pptx
@@ -82,6 +83,19 @@ async def export_deck(project: OwnedProject, session: SessionDep) -> StreamingRe
                 "issues": [issue.model_dump(mode="json") for issue in verified.issues],
             },
         )
+
+    # 渲染级复核：把成品真的画一遍，确认没有文字被画到页面外。
+    # 依赖本机 LibreOffice，未开启或未安装时这一层自动跳过。
+    if get_settings().render_check_enabled:
+        rendered = [issue for issue in check_rendered_pptx(payload) if issue.severity == "error"]
+        if rendered:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={
+                    "message": "渲染复核发现文字被裁切，未返回文件",
+                    "issues": [issue.model_dump(mode="json") for issue in rendered],
+                },
+            )
 
     filename = quote(f"{project.title}.pptx")
     return StreamingResponse(

@@ -292,6 +292,62 @@ def check_font_metrics_availability() -> list[StructureIssue]:
     ]
 
 
+def check_page_layout_quality(
+    deck: Deck, *, theme: Theme | None = None
+) -> list[StructureIssue]:
+    """逐页版面质量：文字溢出、字号下限、元素重叠。
+
+    统一走 slide_quality 的口径，与生成期自动修复用的是同一套判定，
+    因此这里报出来的问题就是「自动修复没能解决的那部分」。
+
+    几何越界不在这里重复报：check_slot_bounds 已经按 error 拦过一遍，
+    重复一条只会让质量报告更难读。
+    """
+    from app.domain.slide_quality import inspect_deck
+
+    issues: list[StructureIssue] = []
+    for quality in inspect_deck(deck, theme=theme):
+        for element in quality.overflow_elements:
+            if element.reason == "out_of_canvas":
+                continue
+            blocking = element.reason == "font_below_min"
+            issues.append(
+                StructureIssue(
+                    # 缩到可读下限仍装不下属于硬伤：继续缩只会更糟，必须让作者改内容
+                    severity="error" if blocking else "warning",
+                    slide_id=quality.slide_id,
+                    slot_id=element.slot_id,
+                    message=f"第 {quality.slide_index} 页：{element.detail}",
+                    code="overflow" if blocking else "layout_quality",
+                )
+            )
+    return issues
+
+
+def check_rendered_pptx(data: bytes) -> list[StructureIssue]:
+    """渲染级复核：把 PPTX 画成 PDF，看文字有没有落到页面外。
+
+    没装 LibreOffice 时返回空列表（表示「没查」，而不是「查过没问题」），
+    调用方应结合 render_check_available() 判断这一层是否生效。
+    """
+    from app.render.raster import run_render_check
+
+    results = run_render_check(data)
+    if not results:
+        return []
+    issues: list[StructureIssue] = []
+    for item in results:
+        issues.append(
+            StructureIssue(
+                severity="error" if item.reason == "text_outside_page" else "warning",
+                slide_id="",
+                slot_id=None,
+                message=item.detail,
+            )
+        )
+    return issues
+
+
 def run_export_check(
     deck: Deck,
     *,
@@ -316,6 +372,7 @@ def run_export_check(
     issues.extend(validate_deck(deck, theme=resolved))
     issues.extend(check_slot_bounds(deck))
     issues.extend(check_content_overflows_canvas(deck, theme=resolved))
+    issues.extend(check_page_layout_quality(deck, theme=resolved))
     issues.extend(check_images(deck, load_image=load_image, media_key_from_url=media_key_from_url))
     issues.extend(
         check_deck_content_quality(

@@ -315,6 +315,8 @@ def measure_bullets(
         )
         total_lines += max(result.line_count, 1)
         total_height += result.height_pt
+        # PPTX 导出只在第二项及之后设置 space_before；两端必须一致，
+        # 否则 autofit 会多算一段间距，造成字号被不必要地缩小。
         if index > 0:
             total_height += BULLET_GAP_PT
         used_estimate = used_estimate or result.used_estimate

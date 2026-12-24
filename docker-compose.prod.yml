@@ -1,6 +1,8 @@
 services:
   mysql:
     image: mysql:8.4
+    # 生产环境机器重启后要自己回来，否则整站不可用
+    restart: unless-stopped
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
@@ -19,6 +21,11 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    # 任务队列与进度依赖 Redis，必须开 AOF 并落命名卷
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -27,6 +34,7 @@ services:
 
   api:
     build: ./backend
+    restart: unless-stopped
     env_file: ./backend/.env
     environment:
       DATABASE_URL: mysql+aiomysql://aippt:${MYSQL_PASSWORD:-aippt}@mysql:3306/aippt?charset=utf8mb4
@@ -39,6 +47,7 @@ services:
 
   worker:
     build: ./backend
+    restart: unless-stopped
     command: ["uv", "run", "arq", "app.worker.settings.WorkerSettings"]
     env_file: ./backend/.env
     environment:
@@ -52,6 +61,7 @@ services:
 
   nginx:
     image: nginx:alpine
+    restart: unless-stopped
     ports:
       - "39880:80"
     volumes:
@@ -62,3 +72,4 @@ services:
 
 volumes:
   mysql_data:
+  redis_data:

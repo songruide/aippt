@@ -5,6 +5,8 @@ PPT 是固定画布，没有滚动；能同时保住内容与版面的做法只�
 
 - 只拆 flex 页（固定布局的槽位由版式决定，拆了就不是那个版式了）；
 - 标题类块（kicker / title / lead）留在第一页，续页复制标题并加「（续）」；
+- 单个块自己就装不下一页时，先在块内按语义边界拆开（要点按条目、段落按句子），
+  绝不按字符数硬截断；
 - 内容块按原顺序贪心装填，装到安全区放不下为止，剩下的整体挪到续页；
 - 至少要有 1 个块被留下、1 个块被挪走，否则不拆（说明单块本身超高）。
 """
@@ -12,10 +14,11 @@ PPT 是固定画布，没有滚动；能同时保住内容与版面的做法只�
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from dataclasses import dataclass
 
-from app.domain.content import Block, Slide
+from app.domain.content import Block, BulletsBlock, CardsBlock, Slide, TextBlock
 from app.domain.flex_fit import _FitContext, _natural_height_pt, fit_tree_to_content
 from app.domain.flex_layout import FlexContainer, FlexLeaf
 from app.domain.flex_normalize import TITLE_STYLES
@@ -37,6 +40,16 @@ SPLIT_THRESHOLD = 1.05
 # 图片/图表是「可压缩」的视觉块：排版求解允许它们比偏好高度矮很多，
 # 判断是否真的装不下时要按可接受下限算，否则每页带图的正常页面都会被误判。
 _MIN_VISUAL_HEIGHT_PT = 96.0
+
+# 单块自己就吃掉整页这个比例以上时，先在块内拆开：留着它整页都装不下
+_BLOCK_SOLO_RATIO = 0.9
+
+# 块内拆分的最小单位：少于这个数量不拆（拆完每页只剩一条，读起来更差）
+_MIN_SPLIT_ITEMS = 4
+_MIN_SPLIT_CHARS = 24
+
+# 句子边界：中英文句末与分号、换行。按句拆不会把一句话砍成两半
+_SENTENCE_RE = re.compile(r"[^。！？!?；;\n]*[。！？!?；;\n]?")
 
 
 @dataclass(frozen=True)
@@ -92,21 +105,27 @@ def plan_overflow_split(
         else:
             content.append(block)
 
-    if len(content) < 2:
-        # 只剩一个内容块还超高，拆了也是两页都超，没有意义
+    if len(content) < 1:
+        return None
+
+    # 单个块自己就装不下整页时（十几条要点、一整段长文），先按语义边界在块内拆开。
+    # 不做这一步的话「只有一个内容块」的页面永远拆不动，只能眼看着它溢出。
+    units = _expand_units(content, theme=theme, page_role=page_role)
+    if len(units) < 2:
+        # 拆到最小单位仍只有一个块：说明单块本身超高，再拆就是两页都超
         return None
 
     # 重建后的树会换版式，块高度跟着变，所以不能只按原树估算：
     # 从「尽量多留」往回收，直到第一页真的落回安全区。
-    for keep_count in range(len(content) - 1, 0, -1):
+    for keep_count in range(len(units) - 1, 0, -1):
         kept_blocks, kept_tree = _fit_blocks(
-            header + content[:keep_count], theme=theme, page_role=page_role
+            header + units[:keep_count], theme=theme, page_role=page_role
         )
         if _tree_ratio(kept_blocks, kept_tree, theme) > 1.0:
             continue
         moved_blocks, moved_tree = _fit_blocks(
             [_continuation_title_block(moved_prefix, continuation_title)]
-            + [_reprefix(block, moved_prefix) for block in content[keep_count:]],
+            + [_reprefix(block, moved_prefix) for block in units[keep_count:]],
             theme=theme,
             page_role=page_role,
         )
@@ -117,6 +136,134 @@ def plan_overflow_split(
             moved_tree=moved_tree,
         )
     return None
+
+
+def _expand_units(
+    content: list[Block],
+    *,
+    theme: Theme,
+    page_role: str,
+) -> list[Block]:
+    """把「自己就超页」的块按语义边界拆成两个，其余块原样保留。"""
+    units: list[Block] = []
+    for block in content:
+        if not _block_alone_overflows(block, theme=theme):
+            units.append(block)
+            continue
+        parts = split_block_in_half(block)
+        if parts is None:
+            units.append(block)
+            continue
+        logger.info("块内拆分：block=%s type=%s → 2 块", block.id, block.type)
+        units.extend(parts)
+    return units
+
+
+def _block_alone_overflows(block: Block, *, theme: Theme) -> bool:
+    """单独一个块是否已经吃掉大半页。
+
+    这里刻意不套预设树：预设会按位置给样式（单块常被当成 caption），
+    量出来的高度跟这页真正画出来的差很远。直接按块类型取正文样式，
+    在整页宽度上量它的自然高度，才是「这一块自己有多高」。
+    """
+    from app.domain.geometry import SAFE_AREA_WIDTH_PT
+
+    style = "body" if block.type == "text" else "bullet"
+    leaf = FlexLeaf(id="probe", block_id=block.id, text_style=style)
+    ctx = _FitContext(
+        block_map={block.id: block},
+        widths_pt={block.id: SAFE_AREA_WIDTH_PT},
+        theme=theme,
+    )
+    return _natural_height_pt(leaf, ctx) / SAFE_AREA_HEIGHT_PT > _BLOCK_SOLO_RATIO
+
+
+def split_block_in_half(block: Block) -> tuple[Block, Block] | None:
+    """按语义边界把一个块拆成两块；无法安全拆分时返回 None。
+
+    要点与卡片按条目拆，段落按句子拆。宁可整块不拆，也不把一条要点
+    或一句话劈成两半——那会让读者在两页之间看到断句。
+    """
+    if isinstance(block, BulletsBlock):
+        items = [item for item in block.items if item.strip()]
+        if len(items) < _MIN_SPLIT_ITEMS:
+            return None
+        cut = _balanced_index([len(item) for item in items])
+        if cut <= 0 or cut >= len(items):
+            return None
+        return (
+            block.model_copy(update={"items": items[:cut]}),
+            block.model_copy(
+                update={
+                    "id": f"{block.id}-2",
+                    "slot_id": f"{block.slot_id}-2",
+                    "items": items[cut:],
+                }
+            ),
+        )
+
+    if isinstance(block, CardsBlock):
+        items = list(block.items)
+        if len(items) < _MIN_SPLIT_ITEMS:
+            return None
+        cut = _balanced_index([len(item.title) + len(item.desc) for item in items])
+        if cut <= 0 or cut >= len(items):
+            return None
+        return (
+            block.model_copy(update={"items": items[:cut]}),
+            block.model_copy(
+                update={
+                    "id": f"{block.id}-2",
+                    "slot_id": f"{block.slot_id}-2",
+                    "items": items[cut:],
+                }
+            ),
+        )
+
+    if isinstance(block, TextBlock):
+        halves = _split_text_by_sentence(block.text)
+        if halves is None:
+            return None
+        head, tail = halves
+        return (
+            block.model_copy(update={"text": head}),
+            block.model_copy(
+                update={"id": f"{block.id}-2", "slot_id": f"{block.slot_id}-2", "text": tail}
+            ),
+        )
+
+    return None
+
+
+def _balanced_index(weights: list[int]) -> int:
+    """按字数找最接近对半的切点，返回左半部分的条目数。"""
+    total = sum(weights)
+    if total <= 0:
+        return len(weights) // 2
+    running = 0
+    best_index = len(weights) // 2
+    best_gap = float("inf")
+    for index, weight in enumerate(weights[:-1], start=1):
+        running += weight
+        gap = abs(total - 2 * running)
+        if gap < best_gap:
+            best_gap = gap
+            best_index = index
+    return best_index
+
+
+def _split_text_by_sentence(text: str) -> tuple[str, str] | None:
+    """在句子边界把长段落对半分；只有一句话时不拆。"""
+    sentences = [item for item in _SENTENCE_RE.findall(text) if item]
+    if len(sentences) < 2:
+        return None
+    weights = [len(item) for item in sentences]
+    cut = _balanced_index(weights)
+    head = "".join(sentences[:cut]).strip()
+    tail = "".join(sentences[cut:]).strip()
+    if len(head) < _MIN_SPLIT_CHARS or len(tail) < _MIN_SPLIT_CHARS:
+        return None
+    return head, tail
 
 
 def _tree_ratio(blocks: list[Block], tree: FlexContainer, theme: Theme) -> float:
@@ -211,10 +358,14 @@ async def split_overflowing_slide(project_id: uuid.UUID, slide_id: uuid.UUID) ->
 
     async with async_session_factory() as session:
         project = (
-            await session.execute(
-                select(Project).where(Project.id == project_id).with_for_update()
+            (
+                await session.execute(
+                    select(Project).where(Project.id == project_id).with_for_update()
+                )
             )
-        ).scalars().first()
+            .scalars()
+            .first()
+        )
         if project is None:
             return None
 
@@ -270,6 +421,40 @@ async def split_overflowing_slide(project_id: uuid.UUID, slide_id: uuid.UUID) ->
             len(plan.moved_blocks),
         )
         return created.id
+
+
+async def split_until_fits(
+    project_id: uuid.UUID,
+    slide_id: uuid.UUID,
+    *,
+    max_pages: int = 3,
+) -> list[uuid.UUID]:
+    """把超高页一直拆到装得下为止，返回新增的续页 id。
+
+    续页自己也可能还超高（例如原页塞了 15 条要点，一次只拆掉一半），
+    所以沿着续页继续拆。页数上限防止把一页拆成十页：超过上限就停下，
+    剩下的交给页面告警，让人来决定要不要精简内容。
+    """
+    created: list[uuid.UUID] = []
+    current = slide_id
+    for _ in range(max(0, max_pages - 1)):
+        try:
+            nxt = await split_overflowing_slide(project_id, current)
+        except Exception:
+            logger.exception("自动分页失败：project=%s slide=%s", project_id, current)
+            break
+        if nxt is None:
+            break
+        created.append(nxt)
+        current = nxt
+    if len(created) >= max_pages - 1:
+        logger.info(
+            "自动分页达到页数上限：project=%s slide=%s 新增 %d 页",
+            project_id,
+            slide_id,
+            len(created),
+        )
+    return created
 
 
 def _page_role(project, row) -> str:

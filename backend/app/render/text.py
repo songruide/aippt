@@ -8,7 +8,9 @@ from app.render.color import to_rgb
 
 # normAutofit 的兜底边界。缩得比这更狠就不是排版微调而是内容超载，
 # 那种情况该由生成期的溢出告警去拦，导出侧只负责别让文字画到框外面。
-MIN_FONT_SCALE = 0.75
+# 导出兜底允许比常规字号再缩小一些，避免长段落仍被文本框裁切。
+# 质量报告仍会提示溢出，便于后续用真实样例进一步校准此下限。
+MIN_FONT_SCALE = 0.65
 MAX_LINE_SPACE_REDUCTION = 0.10
 
 # OOXML 里这两个比例的单位是千分之一个百分点

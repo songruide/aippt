@@ -1,6 +1,9 @@
 services:
   mysql:
     image: mysql:8.4
+    # Docker Desktop 重启或机器重启后自动拉起：否则容器不会自己回来，
+    # 应用连不上库，表现就像「数据没了」。
+    restart: unless-stopped
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_0900_ai_ci
@@ -21,8 +24,14 @@ services:
 
   redis:
     image: redis:7-alpine
+    restart: unless-stopped
+    # 开 AOF：任务进度、ARQ 队列与取消标记都在 Redis 里，
+    # 只靠默认 RDB 会丢最后一段写入，重启后进度直接归零。
+    command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "39379:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -31,3 +40,4 @@ services:
 
 volumes:
   mysql_data:
+  redis_data:

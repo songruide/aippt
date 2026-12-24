@@ -181,20 +181,30 @@ async def _generate_one(
     )
     await _save_ready(slide_id, slide, issues, intended_mode=context.layout_mode)
 
-    # 装不下的页直接拆成两页：PPT 没有滚动，缩字也有下限，拆页是唯一既保内容
-    # 又保版面的做法。拆页失败不能影响这一页本身，因此单独兜住异常。
-    from app.services.page_split import split_overflowing_slide
+    # 版面自检与自动修复：装不下的页先重排版面/缩字，仍不行再拆页。
+    # PPT 没有滚动，缩字也有下限，拆页是唯一既保内容又保版面的做法。
+    # 这一步失败不能影响这一页本身，因此单独兜住异常。
+    from app.domain.theme import resolve_theme
+    from app.services.slide_repair import validate_and_repair_slide
 
+    settings = get_settings()
+    summary = None
     try:
-        allow_split = get_settings().auto_split_overflow and not used_fallback
-        extra_slide_id = (
-            await split_overflowing_slide(project_id, slide_id) if allow_split else None
+        summary = await validate_and_repair_slide(
+            project_id,
+            slide_id,
+            theme=resolve_theme(context.theme_id, context.theme_overrides),
+            page_role=page_role,
+            page_number=page.position,
+            max_attempts=settings.slide_repair_attempts,
+            max_pages=settings.max_split_pages,
+            allow_split=settings.auto_split_overflow and not used_fallback,
         )
     except Exception:
-        logger.exception("自动分页失败：project=%s slide=%s", project_id, slide_id)
-        extra_slide_id = None
-    if extra_slide_id is not None:
-        completion_message = f"第 {page.position} 页内容较多，已自动拆成两页"
+        logger.exception("页面自检失败：project=%s slide=%s", project_id, slide_id)
+
+    if summary is not None and (summary.changed or summary.unresolved):
+        completion_message = f"第 {page.position} 页已完成{summary.message_suffix}"
     await _publish(project_id, "slide_completed", completion_message, slide_id, page)
 
 

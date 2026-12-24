@@ -32,8 +32,8 @@ from app.services.sources import add_document_source, add_text_source, delete_so
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
-CurrentUser = Annotated[User, Depends(get_current_user)]
+type SessionDep = Annotated[AsyncSession, Depends(get_session)]
+type CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
 def _ensure_known_theme(theme_id: str | None) -> None:

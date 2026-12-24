@@ -5,7 +5,9 @@ from typing import TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from app.domain.outline import OutlineDraft
+from app.domain.page_plan import plan_outline_pages
 from app.llm.base import OutlineGenerationInput, OutlineGenerator, OutlineSourceSection
+from app.schemas.project import MAX_DECK_PAGE_COUNT
 
 # 总预算压住 prompt 体积，单节上限避免某一节吞掉全部配额；
 # 按整节追加，超长只截断该节正文，保证 ref 与文本不会错位。
@@ -72,9 +74,10 @@ def prepare_outline_input(
 
 
 def build_outline_workflow(generator: OutlineGenerator):
-    """编译「准备输入 → 调用生成器」的大纲工作流。
+    """编译「准备输入 → 调用生成器 → 负载规划」的大纲工作流。
 
-    一次结构化生成走 LCEL json_mode；本 Graph 只负责裁剪来源后再调用。
+    一次结构化生成走 LCEL json_mode；本 Graph 只负责裁剪来源、调用生成器，
+    最后按预估负载把明显装不下的页拆开——这一步不调模型，是纯规则。
     """
 
     async def prepare(state: OutlineWorkflowState) -> dict[str, OutlineGenerationInput]:
@@ -84,12 +87,25 @@ def build_outline_workflow(generator: OutlineGenerator):
         draft = await generator.generate(state["prepared"])
         return {"draft": draft}
 
+    async def plan(state: OutlineWorkflowState) -> dict[str, OutlineDraft]:
+        draft = state["draft"]
+        pages = plan_outline_pages(
+            draft.pages,
+            content_density=state["input"].content_density,
+            max_pages=MAX_DECK_PAGE_COUNT,
+        )
+        if len(pages) == len(draft.pages):
+            return {"draft": draft}
+        return {"draft": OutlineDraft(pages=pages)}
+
     graph = StateGraph(OutlineWorkflowState)
     graph.add_node("prepare", prepare)
     graph.add_node("generate", generate)
+    graph.add_node("plan", plan)
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "generate")
-    graph.add_edge("generate", END)
+    graph.add_edge("generate", "plan")
+    graph.add_edge("plan", END)
     return graph.compile()
 
 

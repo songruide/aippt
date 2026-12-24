@@ -33,9 +33,16 @@ class Settings(BaseSettings):
     # 单份 PPT 同时生成的页数。调高能缩短总时长，但容易触发供应商限流，
     # 且失败会成片出现；3 是延迟与稳定性之间比较稳妥的取值。
     slide_concurrency: int = 3
-    # 内容超出安全区时是否自动拆成两页。默认关闭：编辑器里用滚动条查看超出部分，
-    # 需要「不丢内容也不溢出」的成稿时再打开。
-    auto_split_overflow: bool = False
+    # 内容超出安全区时是否自动拆页。默认开启：PPT 没有滚动条，
+    # 缩字号有可读下限，拆页是唯一既保内容又保版面的做法。
+    auto_split_overflow: bool = True
+    # 单页自动修复次数上限。修不完就记录原因，不重做整份 PPT。
+    slide_repair_attempts: int = 2
+    # 单页最多拆成几页：防止一页被拆成十页，也防止拆页逻辑互相触发成环
+    max_split_pages: int = 3
+    # 是否用 LibreOffice 把导出结果渲染成图片做视觉复核。需要本机装 soffice，
+    # 没装时自动跳过，不影响正常导出。
+    render_check_enabled: bool = False
     jwt_secret: str = "dev-only-insecure-secret-change-me"
     jwt_algorithm: str = "HS256"
     # 本项目不做 refresh token，access token 默认 7 天
