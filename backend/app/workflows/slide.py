@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Any, TypedDict
 
@@ -15,6 +16,7 @@ from app.domain.validation import StructureIssue, validate_slide
 from app.llm.base import SlideGenerationInput, SlideGenerator
 from app.llm.errors import InvalidSlideOutputError
 
+logger = logging.getLogger(__name__)
 # 只修一轮：结构 error 或过瘦/空话；溢出/容量 warning 不触发砍块重写。
 # generate 节点内部是 LCEL json_mode；校验与条件修复留在 Graph。
 MAX_REPAIR_ROUNDS = 1
@@ -118,6 +120,29 @@ def build_slide_workflow(generator: SlideGenerator):
             "issues": issues,
         }
 
+    async def compact(state: SlideWorkflowState) -> dict:
+        compact_overflow = getattr(generator, "compact_overflow", None)
+        if compact_overflow is None:
+            return {}
+        theme = resolve_theme(state.get("theme_id") or "ivory", state.get("theme_overrides"))
+        try:
+            slide = await compact_overflow(state["slide"], theme=theme)
+        except Exception:
+            logger.warning("定向精简失败，保留生成稿交给排版修复", exc_info=True)
+            return {}
+        if slide is state["slide"]:
+            return {}
+        payload = state["input"]
+        issues = validate_slide(slide, theme=theme)
+        issues.extend(
+            check_slide_richness(
+                slide,
+                content_density=payload.content_density,
+                page_role=payload.page_role,
+            )
+        )
+        return {"slide": slide, "issues": issues}
+
     async def repair(state: SlideWorkflowState) -> dict:
         repairable = [issue for issue in state["issues"] if is_repair_worthy(issue)]
         messages = [_describe(issue) for issue in repairable]
@@ -139,8 +164,10 @@ def build_slide_workflow(generator: SlideGenerator):
     graph.add_edge(START, "prepare")
     graph.add_edge("prepare", "generate")
     graph.add_edge("generate", "check")
-    graph.add_conditional_edges("check", route, {"repair": "repair", END: END})
+    graph.add_node("compact", compact)
+    graph.add_conditional_edges("check", route, {"repair": "repair", END: "compact"})
     graph.add_edge("repair", "generate")
+    graph.add_edge("compact", END)
     return graph.compile()
 
 

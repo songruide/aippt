@@ -1,19 +1,35 @@
 from __future__ import annotations
 
 import json
+import re
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from app.domain.block_style import content_rect_pt, merge_text_style, resolve_box
+from app.domain.content import Slide
 from app.domain.content_density import density_prompt_block
 from app.domain.flex_layout import iter_leaf_block_ids
 from app.domain.flex_normalize import normalize
 from app.domain.flex_presets import BlockRef, seed_layout_for_blocks
 from app.domain.layout import Layout, Slot, get_layout
 from app.domain.slide_draft import FlexSlideDraft, SlideDraft
+from app.domain.slide_geometry import placed_by_block_id
+from app.domain.slide_quality import inspect_slide
+from app.domain.text_metrics import BULLET_GAP_PT, BULLET_INDENT_PT
+from app.domain.theme import Theme
 from app.llm.base import SlideGenerationInput
 from app.llm.client import StructuredChatClient
 from app.llm.errors import InvalidModelOutputError, InvalidSlideOutputError
+
+
+class _ShortenedBlock(BaseModel):
+    id: str
+    items: list[str] = Field(min_length=1)
+
+
+class _ShortenedBlocks(BaseModel):
+    blocks: list[_ShortenedBlock]
 
 
 class DeepSeekSlideGenerator:
@@ -41,6 +57,95 @@ class DeepSeekSlideGenerator:
         if payload.layout_mode == "flex":
             return await self._generate_flex(payload)
         return await self._generate_fixed(payload)
+
+    async def compact_overflow(self, slide: Slide, *, theme: Theme) -> Slide:
+        placements = placed_by_block_id(slide)
+        blocks = {block.id: block for block in slide.blocks}
+        targets = {}
+        for issue in inspect_slide(slide, theme=theme).overflow_elements:
+            block = blocks.get(issue.block_id or "")
+            if issue.reason != "text_overflow" or block is None or block.locked:
+                continue
+            if block.type not in {"text", "bullets"} or (issue.required_scale or 0) >= 0.92:
+                continue
+            placement = placements[block.id]
+            if placement.text_style in {"title", "kicker", "eyebrow"} or block.slot_id == "title":
+                continue
+            is_bullets = block.type == "bullets"
+            items = block.items if block.type == "bullets" else [block.text]
+            _, _, width_pt, height_pt = placement.rect.to_points()
+            box = resolve_box(theme, block.style)
+            width, height = content_rect_pt(width_pt, height_pt, padding_pt=box.padding_pt)
+            style = merge_text_style(
+                theme, placement.text_style or ("bullet" if is_bullets else "body"), block.style
+            )
+            line_width = width - (BULLET_INDENT_PT if is_bullets else 0)
+            line_height = height - (BULLET_GAP_PT * (len(items) - 1) if is_bullets else 0)
+            lines_per_item = int(line_height / (style.size_pt * style.line_height * len(items)))
+            if lines_per_item < 1:
+                continue
+            targets[block.id] = {
+                "id": block.id,
+                "items": items,
+                "width_pt": round(line_width),
+                "height_pt": round(issue.available_pt or 0),
+                "max_lines_per_item": lines_per_item,
+                "target_chars_per_item": max(1, int(line_width / style.size_pt * 0.85))
+                * lines_per_item,
+            }
+        if not targets:
+            return slide
+
+        result = await self._chat.complete(
+            _ShortenedBlocks,
+            system=(
+                '只输出 JSON：{"blocks":[{"id":"原 id","items":["精简后的内容"]}]}。'
+                "只精简给出的块，逐条对应，不改变条目数量和顺序；必须保留数字、单位、"
+                "专名、结论及限定条件，不加入事实。每条按 target_chars_per_item 给出的"
+                "汉字数预算写，不要插入换行。优先删除重复表述。"
+            ),
+            user=json.dumps(list(targets.values()), ensure_ascii=False),
+            purpose="精简溢出的页面文字",
+        )
+        shortened = slide
+        for replacement in result.blocks:
+            block = blocks.get(replacement.id)
+            if replacement.id not in targets or block is None:
+                continue
+            original = targets[replacement.id]["items"]
+            items = [item.strip() for item in replacement.items]
+            if len(items) != len(original) or not all(items):
+                continue
+            if any(
+                sorted(re.findall(r"\d+(?:[.,]\d+)*[%％]?", before))
+                != sorted(re.findall(r"\d+(?:[.,]\d+)*[%％]?", after))
+                for before, after in zip(original, items, strict=True)
+            ):
+                continue
+            if block.type == "bullets":
+                updated = block.model_copy(update={"items": items})
+            elif block.type == "text":
+                updated = block.model_copy(update={"text": items[0]})
+            else:
+                continue
+            candidate = shortened.model_copy(
+                update={
+                    "blocks": [
+                        updated if item.id == block.id else item for item in shortened.blocks
+                    ]
+                }
+            )
+            remaining = inspect_slide(candidate, theme=theme).overflow_elements
+            if not any(
+                issue.block_id == block.id and issue.reason == "text_overflow"
+                for issue in remaining
+            ):
+                notes = "\n".join(
+                    filter(None, [candidate.speaker_notes, "补充细节：" + "；".join(original)])
+                )
+                shortened = candidate.model_copy(update={"speaker_notes": notes})
+                targets.pop(block.id)
+        return shortened
 
     async def _generate_fixed(self, payload: SlideGenerationInput) -> SlideDraft:
         layout = get_layout(payload.layout_id)
@@ -117,7 +222,7 @@ class DeepSeekSlideGenerator:
             "硬性约束：\n"
             "1. 只能使用下面列出的 slot_id，每个槽位最多出现一次，必填槽位不得缺失。\n"
             "2. 每个槽位只能使用它声明接受的 type。\n"
-            "3. 严格遵守每个槽位的字数与条目上限；在上限内尽量写满支撑细节，贴近容量中上沿。\n"
+            "3. 槽位上限不是目标：优先覆盖结论，窄栏留出一行余量。解释或例子放备注。\n"
             "4. 正文使用中文，写具体结论与事实，不写「本页介绍……」这类空话。\n"
             "5. 数字必须来自给定来源，缺少数据时不要编造，改用文字表述。\n"
             "6. speaker_notes 用 2–3 句话给出讲稿提示。\n"
@@ -150,6 +255,7 @@ class DeepSeekSlideGenerator:
         prompt = (
             "请为以下页面生成正文 JSON。\n"
             f"{density_prompt_block(payload.content_density, payload.page_role)}\n"
+            f"{_writing_budget(payload)}\n"
             f"{json.dumps(body, ensure_ascii=False)}"
         )
         if payload.issues:
@@ -185,6 +291,7 @@ class DeepSeekSlideGenerator:
         prompt = (
             "请为以下页面生成灵活布局正文 JSON（blocks + layout_tree）。\n"
             f"{density_prompt_block(payload.content_density, payload.page_role)}\n"
+            f"{_writing_budget(payload)}\n"
             f"{json.dumps(body, ensure_ascii=False)}"
         )
         if payload.issues:
@@ -252,6 +359,27 @@ _FLEX_SYSTEM_PROMPT = (
 )
 
 
+def _writing_budget(payload: SlideGenerationInput) -> str:
+    rules = (
+        "版式预算优先于密度带：先决定版式和列宽，再分配文字。"
+        "窄栏标题约一行，卡片只写一个主题和一句短说明（约 12–20 个汉字）；"
+        "宽栏每条要点尽量不超过两行。文字较多时优先使用宽栏。"
+        "关键数据、结论保留在正文，背景与扩展说明放 speaker_notes，不重复写。"
+    )
+    if payload.page_role == "toc":
+        rules += (
+            "目录页必须保留全部路线主题，每个主题只出现一次，每条只写主题＋一句短说明。"
+            "目录页只保留一个主标题和一组路线，可选短眉题；不得重复标题或另写概述段、KPI。"
+        )
+        if payload.layout_mode == "flex":
+            rules += (
+                "路线使用独占一整行的 bullets 块，放在 column 根下，不使用 cards 或分栏。"
+                if not payload.visual_hint
+                else "路线使用一个 bullets 块，配图旁至少留一半宽度给列表，不使用 cards。"
+            )
+    return rules
+
+
 def _page_directives(payload: SlideGenerationInput) -> str:
     """逐页追加的硬约束。
 
@@ -264,7 +392,7 @@ def _page_directives(payload: SlideGenerationInput) -> str:
             f"本页必须包含且仅包含一个 image 块，alt 严格写成「{payload.visual_hint}」，"
             "且不得设 bleed。"
         )
-    if payload.skeleton_hint:
+    if payload.skeleton_hint and payload.page_role != "toc":
         rules.append(f"本页版式必须按此骨架组织：{payload.skeleton_hint}。")
     if not payload.allow_callout:
         rules.append(

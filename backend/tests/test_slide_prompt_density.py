@@ -79,6 +79,13 @@ def test_skeleton_hint_becomes_a_hard_constraint() -> None:
     assert "左文右卡" in system
 
 
+def test_toc_budget_prioritizes_a_full_width_list() -> None:
+    gen = _generator()
+    payload = _flex_payload(page_role="toc", skeleton_hint="左文右卡")
+    assert "独占一整行的 bullets 块" in gen._flex_user_prompt(payload)
+    assert "左文右卡" not in gen._flex_system_prompt(payload)
+
+
 def test_callout_quota_is_stated_either_way() -> None:
     gen = _generator()
     assert "最多使用一个 callout" in gen._flex_system_prompt(_flex_payload())
